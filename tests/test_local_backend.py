@@ -234,3 +234,10 @@ def test_relative_path_entries_resolve_to_absolute(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", "bin")
     assert os.path.isabs(local_compiler.find_engine())
+
+
+def test_only_the_end_of_a_huge_log_is_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_compiler, "TAIL_BYTES", 100)
+    (tmp_path / "main.log").write_text("x" * 10_000 + "\n! Real error at the end.\n", encoding="utf-8")
+    tail = local_compiler._read_log(str(tmp_path))
+    assert len(tail) <= 100 and "! Real error at the end." in tail

@@ -104,12 +104,22 @@ def engine_env() -> dict:
     return env
 
 
+TAIL_BYTES = 256 * 1024  # a runaway document can write gigabytes of log; only the end matters
+
+
+def _tail(f) -> str:
+    """The last TAIL_BYTES of a binary file object, decoded."""
+    f.seek(0, os.SEEK_END)
+    f.seek(max(0, f.tell() - TAIL_BYTES))
+    return f.read().decode("utf-8", "replace")
+
+
 def _read_log(build: str) -> str:
     path = os.path.join(build, "main.log")
     if not os.path.isfile(path):
         return ""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return f.read()
+    with open(path, "rb") as f:
+        return _tail(f)
 
 
 def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout: int = DEFAULT_TIMEOUT) -> str:
@@ -125,25 +135,27 @@ def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout:
         with open(tex, "w", encoding="utf-8") as f:
             f.write(latex)
         for _ in range(MAX_RUNS):
-            try:
-                proc = subprocess.run(
-                    engine_command(engine, "main.tex"),
-                    cwd=build,
-                    env=engine_env(),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
-                raise RuntimeError(f"{engine_name(engine)} did not finish within {timeout} seconds.") from None
+            # Console output goes to an unnamed temp file, not memory, and only its tail is read back.
+            with tempfile.TemporaryFile() as console:
+                try:
+                    proc = subprocess.run(
+                        engine_command(engine, "main.tex"),
+                        cwd=build,
+                        env=engine_env(),
+                        stdin=subprocess.DEVNULL,
+                        stdout=console,
+                        stderr=subprocess.STDOUT,
+                        timeout=timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(f"{engine_name(engine)} did not finish within {timeout} seconds.") from None
+                output = _tail(console)
             log = _read_log(build)
             if proc.returncode != 0 or "Rerun to get" not in log:
                 break
 
         pdf = os.path.join(build, "main.pdf")
         if proc.returncode != 0 or not os.path.isfile(pdf):
-            output = proc.stdout.decode("utf-8", "replace") if proc.stdout else ""
             detail = _errors_from_log(log) or _errors_from_log(output) or output.strip()[-1500:]
             raise RuntimeError(
                 f"{engine_name(engine)} could not compile the CV (exit code {proc.returncode}):\n{detail}"
