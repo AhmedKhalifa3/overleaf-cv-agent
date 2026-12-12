@@ -101,9 +101,9 @@ def test_local_backend_reads_a_tex_file(fake_engine, tmp_path):
 
 def test_compile_error_reports_the_tex_error(fake_engine, tmp_path):
     with pytest.raises(RuntimeError, match="Undefined control sequence") as err:
-        local_compiler.compile_latex("FAIL " + DOC, out_dir=str(tmp_path))
+        local_compiler.compile_latex("FAIL " + DOC, out_dir=str(tmp_path / "out"))
     assert "pdflatex could not compile" in str(err.value)
-    assert not (tmp_path / "output.pdf").exists()
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 def test_find_engine_prefers_pdflatex(tmp_path, monkeypatch):
@@ -136,17 +136,17 @@ def test_tex_engine_setting_must_be_a_tex_engine(monkeypatch):
 
 
 def test_tex_engine_setting_accepts_a_full_path(tmp_path, monkeypatch):
-    exe = _put_on_path(monkeypatch, tmp_path, "lualatex")
+    exe = _put_on_path(monkeypatch, tmp_path, "xelatex")
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("TEX_ENGINE", str(exe))
-    assert local_compiler.find_engine() == str(exe)
+    assert local_compiler.find_engine() == str(exe.resolve())
 
 
 def test_engine_commands_keep_shell_escape_off():
     assert local_compiler.engine_command("/bin/pdflatex", "main.tex") == [
         "/bin/pdflatex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex"]
     assert local_compiler.engine_command("C:\\bin\\Tectonic.exe", "main.tex") == [
-        "C:\\bin\\Tectonic.exe", "--keep-logs", "main.tex"]
+        "C:\\bin\\Tectonic.exe", "--untrusted", "--keep-logs", "main.tex"]
 
 
 @pytest.mark.parametrize("system, expected", [("Darwin", "brew"), ("Windows", "winget"), ("Linux", "apt")])
@@ -179,3 +179,40 @@ def test_example_cv_compiles_to_one_page_with_a_real_engine(tmp_path):
     final = main.generate_cv("Dev", str(ROOT / "cv.example.tex"), candidate_name="Alex", out_dir=str(tmp_path),
                              backend="local")
     assert main.count_pdf_pages(final) == 1
+
+
+@pytest.mark.skipif(not shutil.which("pdflatex"), reason="pdflatex not installed")
+def test_real_engine_reruns_for_references(tmp_path):
+    doc = ("\\documentclass{article}\\begin{document}\\section{A}\\label{a}See section \\ref{a}."
+           "\\end{document}")
+    pdf = local_compiler.compile_latex(doc, out_dir=str(tmp_path), engine=shutil.which("pdflatex"))
+    from pypdf import PdfReader
+    text = PdfReader(pdf).pages[0].extract_text()
+    assert "??" not in text and "section 1" in text
+
+
+@pytest.mark.skipif(not shutil.which("pdflatex") or os.name == "nt", reason="needs TeX Live pdflatex")
+def test_real_engine_cannot_read_files_outside_the_build(tmp_path, monkeypatch):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET", encoding="utf-8")
+    monkeypatch.setenv("CV_TEST_SECRET", "ENVSECRET")
+    doc = "\\documentclass{article}\\begin{document}\\input{" + secret.as_posix() + "}\\end{document}"
+    with pytest.raises(RuntimeError) as err:
+        local_compiler.compile_latex(doc, out_dir=str(tmp_path / "out"), engine=shutil.which("pdflatex"))
+    assert "TOPSECRET" not in str(err.value)
+    assert "CV_TEST_SECRET" not in local_compiler.engine_env()
+
+
+def test_concurrent_compiles_get_their_own_files(fake_engine, tmp_path):
+    a = local_compiler.compile_latex(DOC + "A", out_dir=str(tmp_path))
+    b = local_compiler.compile_latex(DOC + "B", out_dir=str(tmp_path))
+    assert a != b
+    assert Path(a).read_text(encoding="utf-8").endswith("A") and Path(b).read_text(encoding="utf-8").endswith("B")
+
+
+def test_relative_path_entries_resolve_to_absolute(tmp_path, monkeypatch):
+    (tmp_path / "bin").mkdir()
+    _put_on_path(monkeypatch, tmp_path / "bin", "pdflatex")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin")
+    assert os.path.isabs(local_compiler.find_engine())

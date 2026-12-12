@@ -98,7 +98,7 @@ CV_NAMING_TEMPLATE='{name}_Your_Next_{role}.pdf'
 | `CV_BACKEND` | What happens | What you need |
 |---|---|---|
 | `overleaf` (default) | The LaTeX is uploaded to your Overleaf project and compiled there. | `OVERLEAF_SESSION` cookie and `OVERLEAF_PROJECT_ID`. The cookie expires, so you copy a fresh one now and then. |
-| `local` | The LaTeX is compiled on your computer. Nothing is sent to Overleaf. | A TeX engine: `pdflatex`, `tectonic`, `xelatex` or `lualatex`. |
+| `local` | The LaTeX is compiled on your computer. Nothing is sent to Overleaf. | A TeX engine: `pdflatex`, `tectonic` or `xelatex`. |
 | `none` | CV generation is off. `compile_cv` answers that it is turned off and compiles nothing. | Nothing. |
 
 The tailoring workflow is the same for all three: your AI writes the LaTeX and calls `compile_cv`, and the PDF lands in `out/`.
@@ -111,7 +111,7 @@ The tailoring workflow is the same for all three: your AI writes the LaTeX and c
 | Windows | `winget install MiKTeX.MiKTeX` (fetches missing packages on first use) | `scoop install tectonic` |
 | Linux | `sudo apt install texlive-latex-extra` (Fedora: `sudo dnf install texlive-scheme-medium`) | [Tectonic](https://tectonic-typesetting.github.io) |
 
-The engines are tried in the order `pdflatex`, `tectonic`, `xelatex`, `lualatex`. To pick one, or to point at one that is not on your `PATH`, set `TEX_ENGINE` in `.env` to its name or full path. Tectonic and MiKTeX download the packages a document needs the first time they see it, so the first compile can take a minute.
+The engines are tried in the order `pdflatex`, `tectonic`, `xelatex`. To pick one, or to point at one that is not on your `PATH`, set `TEX_ENGINE` in `.env` to its name or full path. Tectonic and MiKTeX download the packages a document needs the first time they see it, so the first compile can take a minute.
 
 Check your setup at any time:
 ```bash
@@ -120,7 +120,7 @@ python main.py --check
 ```
 If no engine is found, the check (and `compile_cv`) tells you how to install one for your OS. Open a new terminal and restart Claude Desktop or Cursor after installing, so they see the new `PATH`.
 
-Shell escape stays off for every engine, so LaTeX written by an AI can't run commands on your computer.
+LaTeX written by an AI is compiled defensively: shell escape is off, TeX Live and Tectonic may only read files from the TeX distribution and the build folder, and the engine it gets none of your environment variables (API keys, cookies). LuaLaTeX is not supported for that reason, since Lua code in a document can read files.
 
 ---
 
