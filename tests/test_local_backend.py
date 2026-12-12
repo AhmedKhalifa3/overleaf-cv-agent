@@ -112,9 +112,27 @@ def test_find_engine_prefers_pdflatex(tmp_path, monkeypatch):
     assert Path(local_compiler.find_engine()) == pdflatex
 
 
-def test_find_engine_falls_back_to_tectonic(tmp_path, monkeypatch):
-    tectonic = _put_on_path(monkeypatch, tmp_path, "tectonic")
-    assert Path(local_compiler.find_engine()) == tectonic
+def test_find_engine_falls_back_to_xelatex(tmp_path, monkeypatch):
+    xelatex = _put_on_path(monkeypatch, tmp_path, "xelatex")
+    assert Path(local_compiler.find_engine()) == xelatex
+
+
+def test_tectonic_is_not_supported(tmp_path, monkeypatch):
+    exe = _put_on_path(monkeypatch, tmp_path, "tectonic")
+    with pytest.raises(local_compiler.TexEngineNotFound):
+        local_compiler.find_engine()
+    monkeypatch.setenv("TEX_ENGINE", str(exe))
+    with pytest.raises(local_compiler.TexEngineNotFound, match="not supported"):
+        local_compiler.find_engine()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX-only")
+def test_tex_engine_setting_must_be_executable(tmp_path, monkeypatch):
+    exe = _put_on_path(monkeypatch, tmp_path, "pdflatex")
+    exe.chmod(0o600)
+    monkeypatch.setenv("TEX_ENGINE", str(exe))
+    with pytest.raises(local_compiler.TexEngineNotFound, match="TEX_ENGINE is set"):
+        local_compiler.find_engine()
 
 
 def test_find_engine_explains_how_to_install(tmp_path, monkeypatch):
@@ -145,8 +163,8 @@ def test_tex_engine_setting_accepts_a_full_path(tmp_path, monkeypatch):
 def test_engine_commands_keep_shell_escape_off():
     assert local_compiler.engine_command("/bin/pdflatex", "main.tex") == [
         "/bin/pdflatex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex"]
-    assert local_compiler.engine_command("C:\\bin\\Tectonic.exe", "main.tex") == [
-        "C:\\bin\\Tectonic.exe", "--untrusted", "--keep-logs", "main.tex"]
+    assert local_compiler.engine_command("C:\\bin\\XeLaTeX.exe", "main.tex")[1:4] == [
+        "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape"]
 
 
 @pytest.mark.parametrize("system, expected", [("Darwin", "brew"), ("Windows", "winget"), ("Linux", "apt")])

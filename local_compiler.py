@@ -1,12 +1,13 @@
 """Compile LaTeX to PDF on this machine, with no Overleaf account.
 
 Used when CV_BACKEND=local. It needs a TeX engine on PATH, or the path to one in TEX_ENGINE.
-Engines are tried in this order: pdflatex, tectonic, xelatex.
+Engines are tried in this order: pdflatex, xelatex.
 
 The LaTeX comes from an AI, which may have read untrusted text such as a job posting, so it is
 compiled defensively: shell escape off, kpathsea's paranoid file access (no absolute paths, no
-'..', no dotfiles), Tectonic's untrusted mode, and an environment with only what TeX needs.
-LuaLaTeX is not supported because Lua code in a document can read files and environment variables.
+'..', no dotfiles) and an environment with only what TeX needs.
+LuaLaTeX and Tectonic are not supported: Lua code can read files and environment variables, and
+Tectonic allows absolute paths even in its untrusted mode.
 """
 
 import os
@@ -15,13 +16,13 @@ import shutil
 import subprocess
 import tempfile
 
-ENGINES = ("pdflatex", "tectonic", "xelatex")
+ENGINES = ("pdflatex", "xelatex")
 MAX_RUNS = 3  # pdflatex/xelatex rerun while the log asks for it, e.g. for \\ref labels
 # Environment variables passed to the engine; everything else (API keys, cookies) is left out.
 _KEEP_ENV = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR",
              "LANG", "LC_ALL", "LC_CTYPE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "XDG_CACHE_HOME")
-_KEEP_ENV_PREFIXES = ("TEXMF", "TEXINPUTS", "MIKTEX", "TECTONIC", "SOURCE_DATE_EPOCH")
-DEFAULT_TIMEOUT = 180  # seconds; the first run of MiKTeX or Tectonic may download packages
+_KEEP_ENV_PREFIXES = ("TEXMF", "TEXINPUTS", "MIKTEX", "SOURCE_DATE_EPOCH")
+DEFAULT_TIMEOUT = 180  # seconds; the first run of MiKTeX may download packages
 
 
 class TexEngineNotFound(RuntimeError):
@@ -34,17 +35,14 @@ def install_hint(system: str = None) -> str:
     if system == "Darwin":
         lines = [
             "  brew install --cask basictex     (then: sudo tlmgr install enumitem titlesec)",
-            "  or the lighter option: brew install tectonic",
         ]
     elif system == "Windows":
         lines = [
             "  winget install MiKTeX.MiKTeX     (installs missing LaTeX packages on first use)",
-            "  or the lighter option: scoop install tectonic",
         ]
     else:
         lines = [
             "  sudo apt install texlive-latex-extra     (Fedora: sudo dnf install texlive-scheme-medium)",
-            "  or the lighter option: tectonic, from https://tectonic-typesetting.github.io",
         ]
     return "\n".join(
         ["Install a TeX engine, then try again:"]
@@ -64,7 +62,7 @@ def find_engine() -> str:
     """Returns the full path of the TeX engine to use, or raises TexEngineNotFound."""
     wanted = os.environ.get("TEX_ENGINE", "").strip().strip("'\"")
     if wanted:
-        path = shutil.which(wanted) or (wanted if os.path.isfile(wanted) else None)
+        path = shutil.which(wanted)  # also checks that a full path is executable
         if path:
             path = os.path.abspath(path)
         else:
@@ -83,9 +81,6 @@ def find_engine() -> str:
 
 def engine_command(engine: str, tex_file: str) -> list:
     """The command that compiles tex_file into a PDF next to it. Shell escape stays off."""
-    if engine_name(engine) == "tectonic":
-        # Untrusted mode turns off shell escape and other insecure features; keep the log for error reports.
-        return [engine, "--untrusted", "--keep-logs", tex_file]
     return [engine, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", tex_file]
 
 
@@ -125,12 +120,11 @@ def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout:
     """
     engine = engine or find_engine()
     os.makedirs(out_dir, exist_ok=True)
-    runs = 1 if engine_name(engine) == "tectonic" else MAX_RUNS  # Tectonic reruns by itself
     with tempfile.TemporaryDirectory(prefix="cv-build-") as build:
         tex = os.path.join(build, "main.tex")
         with open(tex, "w", encoding="utf-8") as f:
             f.write(latex)
-        for _ in range(runs):
+        for _ in range(MAX_RUNS):
             try:
                 proc = subprocess.run(
                     engine_command(engine, "main.tex"),
