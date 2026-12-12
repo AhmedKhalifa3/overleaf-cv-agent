@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -255,10 +256,117 @@ def test_engine_env_pins_texmfoutput_and_drops_texinputs(monkeypatch, tmp_path):
     monkeypatch.setenv("TEXMFOUTPUT", "/home/someone")
     monkeypatch.setenv("TEXINPUTS", "/home/someone//")
     monkeypatch.setenv("TEXMFHOME", "/opt/texmf")
+    monkeypatch.setenv("MIKTEX_PDFLATEX_CORE_ALLOWUNSAFEINPUTFILES", "true")
     env = local_compiler.engine_env(str(tmp_path))
     assert env["TEXMFOUTPUT"] == str(tmp_path)
     assert "TEXINPUTS" not in env and env["TEXMFHOME"] == "/opt/texmf"
     assert env["openin_any"] == "p" and env["openout_any"] == "p"
+    assert env["MIKTEX_PDFLATEX_CORE_ALLOWUNSAFEINPUTFILES"] == "false"
+    assert env["MIKTEX_XELATEX_CORE_ALLOWUNSAFEOUTPUTFILES"] == "false"
+
+
+def test_texlive_2026_is_refused_without_a_sandbox(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_compiler, "_engine_identity", lambda engine: ("texlive", 2026))
+    monkeypatch.setattr(local_compiler, "_sandbox_backend", lambda: None)
+    with pytest.raises(RuntimeError, match="openin_any"):
+        local_compiler._prepare_command(["/usr/bin/pdflatex", "main.tex"], str(tmp_path), {})
+
+
+def test_texlive_2025_still_runs_without_a_sandbox(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_compiler, "_engine_identity", lambda engine: ("texlive", 2025))
+    monkeypatch.setattr(local_compiler, "_sandbox_backend", lambda: None)
+    cmd, _env = local_compiler._prepare_command(["/usr/bin/pdflatex", "main.tex"], str(tmp_path), {"PATH": "/usr/bin"})
+    assert cmd == ["/usr/bin/pdflatex", "main.tex"]
+
+
+@pytest.mark.skipif(local_compiler._sandbox_backend() != "landlock", reason="needs Linux Landlock")
+def test_linux_confines_even_an_older_texlive(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_compiler, "_engine_identity", lambda engine: ("texlive", 2023))
+    cmd, env = local_compiler._prepare_command(["/usr/bin/pdflatex", "main.tex"], str(tmp_path), {"PATH": "/usr/bin"})
+    assert cmd[0] == sys.executable and "CV_SANDBOX_ARGV" in env
+
+
+def test_macos_profile_uses_seatbelt_filters(tmp_path):
+    build = tmp_path / "build"
+    build.mkdir()
+    tree = tmp_path / "tex"
+    tree.mkdir()
+    device = tmp_path / "devnull"
+    device.write_text("", encoding="utf-8")
+    profile = local_compiler._seatbelt_profile(str(build), [str(tree), str(device)])
+    assert profile.startswith("(version 1)\n(deny default)\n")
+    assert f"(subpath {local_compiler._scheme_string(str(tree))})" in profile
+    assert f"(literal {local_compiler._scheme_string(str(device))})" in profile
+    assert f"(subpath {local_compiler._scheme_string(str(build))})" in profile
+    assert "(allow file-write*" in profile
+
+
+def test_miktex_does_not_need_an_os_sandbox(monkeypatch):
+    monkeypatch.setattr(local_compiler, "_engine_identity", lambda engine: ("miktex", None))
+    monkeypatch.setattr(local_compiler, "_sandbox_backend", lambda: None)
+    assert local_compiler.confinement_problem("/usr/bin/pdflatex") is None
+
+
+def test_read_roots_include_the_tex_tree_but_not_the_home_directory(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    tree = home / "texlive"
+    tree.mkdir(parents=True)
+    monkeypatch.setattr(local_compiler.os.path, "expanduser", lambda path: str(home))
+    monkeypatch.setattr(local_compiler, "_SYSTEM_READ_ROOTS", (str(tree), str(home), "/no/such/tex/root"))
+    monkeypatch.setattr(local_compiler.shutil, "which", lambda *args, **kwargs: None)
+    roots = local_compiler._existing_read_roots("/usr/bin/pdflatex", {})
+    assert str(tree) in roots
+    assert str(home) not in roots
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Landlock is Linux-only")
+def test_landlock_hides_files_outside_the_build(tmp_path):
+    if local_compiler._linux_landlock_abi() < 1:
+        pytest.skip("this kernel has no Landlock")
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "ok.txt").write_text("visible", encoding="utf-8")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET", encoding="utf-8")
+    script = (
+        "import local_compiler, sys\n"
+        "build, secret = sys.argv[1:]\n"
+        "local_compiler._landlock_apply(build, local_compiler._existing_read_roots('/usr/bin/true', {}))\n"
+        "def opened(path):\n"
+        "    try:\n"
+        "        open(path, encoding='utf-8').read()\n"
+        "        return 'yes'\n"
+        "    except OSError:\n"
+        "        return 'no'\n"
+        "print(opened(build + '/ok.txt'))\n"
+        "print(opened(secret))\n"
+        "print(opened('/etc/passwd'))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(build), str(secret)],
+        capture_output=True, text=True, cwd=str(ROOT),
+    )
+    assert proc.returncode == 0, proc.stderr
+    visible, secret_open, passwd_open = proc.stdout.split()
+    assert visible == "yes"
+    assert secret_open == "no" and passwd_open == "no"
+
+
+@pytest.mark.skipif(not shutil.which("pdflatex") or os.name == "nt", reason="needs TeX Live pdflatex")
+def test_real_engine_cannot_openin_etc_passwd(tmp_path):
+    doc = (
+        "\\documentclass{article}"
+        "\\newread\\r\\openin\\r=/etc/passwd\\read\\r to \\line"
+        "\\begin{document}\\line\\end{document}"
+    )
+    try:
+        pdf = local_compiler.compile_latex(doc, out_dir=str(tmp_path / "out"), engine=shutil.which("pdflatex"))
+    except RuntimeError as err:
+        assert "root:" not in str(err)
+        return
+    from pypdf import PdfReader
+    text = PdfReader(pdf).pages[0].extract_text() or ""
+    assert "root:" not in text
 
 
 def test_failed_rename_leaves_no_stray_pdf(fake_engine, tmp_path, monkeypatch):

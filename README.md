@@ -120,7 +120,7 @@ python main.py --check
 ```
 If no engine is found, the check (and `compile_cv`) tells you how to install one for your OS. Open a new terminal and restart Claude Desktop or Cursor after installing, so they see the new `PATH`.
 
-LaTeX written by an AI is compiled defensively: shell escape is off, TeX Live may only read files from the TeX distribution and the build folder (MiKTeX may not enforce this), and the engine gets none of your environment variables (API keys, cookies). LuaLaTeX and Tectonic are not supported for that reason: Lua code in a document can read files, and Tectonic allows absolute paths even in its untrusted mode.
+LaTeX written by an AI is compiled defensively. Shell escape is off, and the engine gets none of your environment variables (API keys, cookies). Reads outside the TeX installation and the build folder are blocked: TeX Live 2025 and earlier still honor `openin_any`, and MiKTeX is told to refuse unsafe input files. TeX Live 2026 ignores `openin_any`, so on Linux the engine is confined with Landlock and on macOS with `sandbox-exec`. TeX Live 2026 on Windows cannot be confined that way, and local compilation is refused; install MiKTeX there instead. LuaLaTeX and Tectonic are not supported: Lua code in a document can read files, and Tectonic allows absolute paths even in its untrusted mode.
 
 ---
 

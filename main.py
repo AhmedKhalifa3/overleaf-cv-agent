@@ -247,6 +247,9 @@ def check_setup() -> tuple:
             engine = local_compiler.find_engine()
         except local_compiler.TexEngineNotFound as e:
             return False, f"CV backend: local.\n{e}"
+        problem = local_compiler.confinement_problem(engine)
+        if problem:
+            return False, f"CV backend: local, using {engine}\n{problem}"
         return True, f"CV backend: local, using {engine}"
     missing = []
     if not (os.environ.get("OVERLEAF_SESSION") or os.environ.get("OVERLEAF_SESSION_COOKIE")):
