@@ -287,3 +287,11 @@ def test_timeout_stops_the_engine(fake_engine, tmp_path):
     with pytest.raises(RuntimeError, match="did not finish within 1 seconds"):
         local_compiler.compile_latex("HANG " + DOC, out_dir=str(tmp_path / "out"), timeout=1)
     assert __import__("time").monotonic() - started < 15
+
+
+def test_output_size_is_checked_after_a_fast_exit(fake_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(local_compiler, "MAX_OUTPUT_BYTES", 10)  # the fake PDF alone is bigger
+    monkeypatch.setattr(local_compiler, "_POLL_SECONDS", 5)
+    with pytest.raises(RuntimeError, match="wrote more than"):
+        local_compiler.compile_latex(DOC, out_dir=str(tmp_path / "out"))
+    assert list((tmp_path / "out").iterdir()) == []

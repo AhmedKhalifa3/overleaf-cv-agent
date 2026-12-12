@@ -172,14 +172,21 @@ def _run_engine(cmd: list, build: str, env: dict, console, timeout: int) -> int:
                             stderr=subprocess.STDOUT, **kwargs)
     name = engine_name(cmd[0])
     deadline = time.monotonic() + timeout
+    too_big = f"{name} wrote more than {MAX_OUTPUT_BYTES // (1024 * 1024)} MB and was stopped."
+
+    def oversized():
+        return os.fstat(console.fileno()).st_size + _folder_size(build) > MAX_OUTPUT_BYTES
+
     while proc.poll() is None:
         if time.monotonic() > deadline:
             _kill_tree(proc)
             raise RuntimeError(f"{name} did not finish within {timeout} seconds.")
-        if os.fstat(console.fileno()).st_size + _folder_size(build) > MAX_OUTPUT_BYTES:
+        if oversized():
             _kill_tree(proc)
-            raise RuntimeError(f"{name} wrote more than {MAX_OUTPUT_BYTES // (1024 * 1024)} MB and was stopped.")
+            raise RuntimeError(too_big)
         time.sleep(_POLL_SECONDS)
+    if oversized():  # it may have exited between two checks
+        raise RuntimeError(too_big)
     return proc.returncode
 
 
