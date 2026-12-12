@@ -410,7 +410,15 @@ def test_folder_size_counts_files_in_subfolders(tmp_path):
     fonts = tmp_path / "fonts" / "pk"
     fonts.mkdir(parents=True)
     (fonts / "cmr10.pk").write_bytes(b"x" * 1000)
-    assert local_compiler._folder_size(str(tmp_path)) == 1010
+    # two folders plus two files, each counted as at least one disk block
+    assert local_compiler._folder_size(str(tmp_path)) >= 4 * local_compiler.FILE_OVERHEAD
+
+
+def test_many_empty_files_hit_the_size_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_compiler, "MAX_OUTPUT_BYTES", 100 * local_compiler.FILE_OVERHEAD)
+    for i in range(101):
+        (tmp_path / f"f{i}.tex").write_bytes(b"")
+    assert local_compiler._folder_size(str(tmp_path)) > local_compiler.MAX_OUTPUT_BYTES
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Python launcher is used with Landlock only")

@@ -445,16 +445,25 @@ def _read_log(build: str) -> str:
         return _tail(f)
 
 
+FILE_OVERHEAD = 4096  # the smallest disk allocation; also bounds the number of files to about 12,800
+
+
 def _folder_size(folder: str) -> int:
-    """Total size of the files under folder, subfolders included (generated fonts go to build/fonts)."""
+    """Disk used under folder, subfolders included (generated fonts go to build/fonts).
+
+    Every file and folder counts as at least FILE_OVERHEAD, so thousands of tiny files hit the
+    cap as surely as one big one.
+    """
     total = 0
-    for root, _dirs, files in os.walk(folder):  # os.walk does not follow directory symlinks
+    for root, dirs, files in os.walk(folder):  # os.walk does not follow directory symlinks
+        total += FILE_OVERHEAD * len(dirs)
         for name in files:
             try:
                 # os.stat, not DirEntry.stat: on Windows the listing's size lags for files still being written.
-                total += os.stat(os.path.join(root, name), follow_symlinks=False).st_size
+                st = os.stat(os.path.join(root, name), follow_symlinks=False)
             except OSError:
-                pass
+                continue
+            total += max(st.st_size, getattr(st, "st_blocks", 0) * 512, FILE_OVERHEAD)
     return total
 
 
