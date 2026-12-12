@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **This repository has moved.** overleaf-cv-agent is now the `overleaf-cv-agent/` folder of [autonomous-career-suite](https://github.com/AhmedKhalifa3/autonomous-career-suite/tree/main/overleaf-cv-agent), with its full history. This repository is archived and read-only; please open issues and pull requests there.
+
 # 🚀 Overleaf CV Agent
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/ahmedkhalifa3-overleaf-cv-agent-112ble?v=ebdbc289a289d8e6bd511d6c20e8ba5e)](https://m8ven.ai/mcp/ahmedkhalifa3-overleaf-cv-agent-112ble?s=readme)
