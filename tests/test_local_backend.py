@@ -279,7 +279,7 @@ def test_engine_folder_goes_first_on_path(monkeypatch, tmp_path):
 def test_runaway_output_is_stopped(fake_engine, tmp_path, monkeypatch):
     monkeypatch.setattr(local_compiler, "MAX_OUTPUT_BYTES", 1024 * 1024)
     with pytest.raises(RuntimeError, match="wrote more than"):
-        local_compiler.compile_latex("SPAM " + DOC, out_dir=str(tmp_path / "out"))
+        local_compiler.compile_latex("SPAM " + DOC, out_dir=str(tmp_path / "out"), timeout=60)
 
 
 def test_timeout_stops_the_engine(fake_engine, tmp_path):

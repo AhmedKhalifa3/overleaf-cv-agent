@@ -141,7 +141,8 @@ def _folder_size(folder: str) -> int:
     total = 0
     for entry in os.scandir(folder):
         try:
-            total += entry.stat(follow_symlinks=False).st_size
+            # os.stat, not entry.stat: on Windows the directory listing's size lags for files still being written.
+            total += os.stat(entry.path, follow_symlinks=False).st_size
         except OSError:
             pass
     return total
