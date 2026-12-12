@@ -251,3 +251,18 @@ def test_engine_env_pins_texmfoutput_and_drops_texinputs(monkeypatch, tmp_path):
     assert env["TEXMFOUTPUT"] == str(tmp_path)
     assert "TEXINPUTS" not in env and env["TEXMFHOME"] == "/opt/texmf"
     assert env["openin_any"] == "p" and env["openout_any"] == "p"
+
+
+def test_failed_rename_leaves_no_stray_pdf(fake_engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("MAX_FILENAME_LENGTH", "5")
+    with pytest.raises(ValueError, match="too long"):
+        main.generate_cv("Dev", DOC, candidate_name="Jo", out_dir=str(tmp_path / "out"), backend="local")
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_engine_folder_goes_first_on_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    engine = str(tmp_path / "texbin" / "xelatex")
+    env = local_compiler.engine_env(str(tmp_path), engine)
+    path_key = next(k for k in env if k.upper() == "PATH")
+    assert env[path_key].split(os.pathsep)[0] == str(tmp_path / "texbin")

@@ -98,12 +98,19 @@ def _errors_from_log(log_text: str, limit: int = 12) -> str:
     return "\n".join(out[:limit])
 
 
-def engine_env(build: str = None) -> dict:
-    """A minimal environment for the engine, with kpathsea's paranoid file access."""
+def engine_env(build: str = None, engine: str = None) -> dict:
+    """A minimal environment for the engine, with kpathsea's paranoid file access.
+
+    The engine's own folder goes first on PATH, so a TEX_ENGINE given as a full path still finds
+    its helpers (xelatex runs xdvipdfmx) when that folder isn't on PATH.
+    """
     env = {k: v for k, v in os.environ.items()
            if (k.upper() in _KEEP_ENV or k.upper().startswith(_KEEP_ENV_PREFIXES)) and k.upper() not in _DROP_ENV}
     if build:
         env["TEXMFOUTPUT"] = build
+    if engine:
+        path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+        env[path_key] = os.pathsep.join(p for p in (os.path.dirname(engine), env.get(path_key, "")) if p)
     env["openin_any"] = "p"
     env["openout_any"] = "p"
     return env
@@ -146,7 +153,7 @@ def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout:
                     proc = subprocess.run(
                         engine_command(engine, "main.tex"),
                         cwd=build,
-                        env=engine_env(build),
+                        env=engine_env(build, engine),
                         stdin=subprocess.DEVNULL,
                         stdout=console,
                         stderr=subprocess.STDOUT,

@@ -196,7 +196,11 @@ def generate_cv(
     if backend == "local":
         import local_compiler
         tmp = local_compiler.compile_latex(read_latex(latex_source), out_dir=out_dir)
-        return rename_pdf(tmp, role, candidate_name=candidate_name)
+        try:
+            return rename_pdf(tmp, role, candidate_name=candidate_name)
+        except Exception:
+            os.remove(tmp)  # don't leave an unnamed output-*.pdf behind
+            raise
 
     pid = project_id or os.environ.get("OVERLEAF_PROJECT_ID")
     if not pid:
