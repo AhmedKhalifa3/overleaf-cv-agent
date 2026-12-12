@@ -241,3 +241,13 @@ def test_only_the_end_of_a_huge_log_is_read(tmp_path, monkeypatch):
     (tmp_path / "main.log").write_text("x" * 10_000 + "\n! Real error at the end.\n", encoding="utf-8")
     tail = local_compiler._read_log(str(tmp_path))
     assert len(tail) <= 100 and "! Real error at the end." in tail
+
+
+def test_engine_env_pins_texmfoutput_and_drops_texinputs(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEXMFOUTPUT", "/home/someone")
+    monkeypatch.setenv("TEXINPUTS", "/home/someone//")
+    monkeypatch.setenv("TEXMFHOME", "/opt/texmf")
+    env = local_compiler.engine_env(str(tmp_path))
+    assert env["TEXMFOUTPUT"] == str(tmp_path)
+    assert "TEXINPUTS" not in env and env["TEXMFHOME"] == "/opt/texmf"
+    assert env["openin_any"] == "p" and env["openout_any"] == "p"

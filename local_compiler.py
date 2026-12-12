@@ -21,7 +21,9 @@ MAX_RUNS = 3  # pdflatex/xelatex rerun while the log asks for it, e.g. for \\ref
 # Environment variables passed to the engine; everything else (API keys, cookies) is left out.
 _KEEP_ENV = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR",
              "LANG", "LC_ALL", "LC_CTYPE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "XDG_CACHE_HOME")
-_KEEP_ENV_PREFIXES = ("TEXMF", "TEXINPUTS", "MIKTEX", "SOURCE_DATE_EPOCH")
+_KEEP_ENV_PREFIXES = ("TEXMF", "MIKTEX", "SOURCE_DATE_EPOCH")
+# Never inherited: TEXMFOUTPUT widens what paranoid mode allows, TEXINPUTS adds folders TeX searches.
+_DROP_ENV = ("TEXMFOUTPUT", "TEXINPUTS")
 DEFAULT_TIMEOUT = 180  # seconds; the first run of MiKTeX may download packages
 
 
@@ -96,9 +98,12 @@ def _errors_from_log(log_text: str, limit: int = 12) -> str:
     return "\n".join(out[:limit])
 
 
-def engine_env() -> dict:
+def engine_env(build: str = None) -> dict:
     """A minimal environment for the engine, with kpathsea's paranoid file access."""
-    env = {k: v for k, v in os.environ.items() if k.upper() in _KEEP_ENV or k.upper().startswith(_KEEP_ENV_PREFIXES)}
+    env = {k: v for k, v in os.environ.items()
+           if (k.upper() in _KEEP_ENV or k.upper().startswith(_KEEP_ENV_PREFIXES)) and k.upper() not in _DROP_ENV}
+    if build:
+        env["TEXMFOUTPUT"] = build
     env["openin_any"] = "p"
     env["openout_any"] = "p"
     return env
@@ -141,7 +146,7 @@ def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout:
                     proc = subprocess.run(
                         engine_command(engine, "main.tex"),
                         cwd=build,
-                        env=engine_env(),
+                        env=engine_env(build),
                         stdin=subprocess.DEVNULL,
                         stdout=console,
                         stderr=subprocess.STDOUT,
