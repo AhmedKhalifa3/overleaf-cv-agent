@@ -1,0 +1,181 @@
+"""CV_BACKEND switching and the local TeX backend, with a fake TeX engine."""
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+import local_compiler
+import main
+
+DOC = "\\documentclass{article}\\begin{document}Hi\\end{document}"
+ROOT = Path(__file__).resolve().parent.parent
+
+# Stands in for pdflatex: copies main.tex to main.pdf, or fails like TeX does when the source says FAIL.
+FAKE_ENGINE = r"""
+import sys
+from pathlib import Path
+tex = Path(sys.argv[-1]).read_text(encoding="utf-8")
+if "FAIL" in tex:
+    Path("main.log").write_text("This is pdfTeX\n! Undefined control sequence.\nl.3 \\badmacro\n", encoding="utf-8")
+    sys.exit(1)
+Path("main.pdf").write_text("%PDF-1.4 /Type /Page\n" + tex, encoding="utf-8")
+"""
+
+
+@pytest.fixture
+def fake_engine(tmp_path, monkeypatch):
+    script = tmp_path / "fake_tex.py"
+    script.write_text(FAKE_ENGINE, encoding="utf-8")
+    calls = []
+
+    def command(engine, tex_file):
+        calls.append(engine)
+        return [sys.executable, str(script), tex_file]
+
+    monkeypatch.setattr(local_compiler, "engine_command", command)
+    monkeypatch.setattr(local_compiler, "find_engine", lambda: "/usr/bin/pdflatex")
+    return calls
+
+
+def _put_on_path(monkeypatch, folder, name):
+    exe = folder / (name + (".exe" if os.name == "nt" else ""))
+    exe.write_text("", encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+    return exe
+
+
+# ------------------------------------------------------------------ backend choice ---
+
+def test_backend_defaults_to_overleaf():
+    assert main.get_backend() == "overleaf"
+
+
+@pytest.mark.parametrize("value", ["local", "LOCAL", " 'local' "])
+def test_backend_reads_env(monkeypatch, value):
+    monkeypatch.setenv("CV_BACKEND", value)
+    assert main.get_backend() == "local"
+
+
+def test_backend_rejects_unknown_value(monkeypatch):
+    monkeypatch.setenv("CV_BACKEND", "latex")
+    with pytest.raises(ValueError, match="overleaf, local, none"):
+        main.get_backend()
+
+
+def test_none_backend_turns_generation_off(monkeypatch):
+    monkeypatch.setenv("CV_BACKEND", "none")
+    with pytest.raises(main.CVGenerationDisabled, match="turned off"):
+        main.generate_cv("AI Engineer", DOC)
+
+
+def test_local_backend_never_touches_overleaf(fake_engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("CV_BACKEND", "local")
+    monkeypatch.setattr(main, "get_api", lambda: pytest.fail("the local backend must not log in to Overleaf"))
+    out = tmp_path / "out"
+    final = main.generate_cv("AI Engineer", "Sure!\n```latex\n" + DOC + "\n```", candidate_name="Jane Doe",
+                             out_dir=str(out))
+    assert final == str(out / "Jane_Doe_Your_Next_AI_Engineer.pdf")
+    assert Path(final).read_text(encoding="utf-8").endswith(DOC)  # the fenced reply was cleaned first
+    assert sorted(p.name for p in out.iterdir()) == ["Jane_Doe_Your_Next_AI_Engineer.pdf"]
+    assert fake_engine == ["/usr/bin/pdflatex"]
+
+
+def test_backend_argument_overrides_env(fake_engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("CV_BACKEND", "none")
+    final = main.generate_cv("Dev", DOC, candidate_name="Jo", out_dir=str(tmp_path), backend="local")
+    assert os.path.isfile(final)
+
+
+def test_local_backend_reads_a_tex_file(fake_engine, tmp_path):
+    tex = tmp_path / "cv.tex"
+    tex.write_text(DOC, encoding="utf-8")
+    final = main.generate_cv("Dev", str(tex), candidate_name="Jo", out_dir=str(tmp_path / "out"), backend="local")
+    assert Path(final).read_text(encoding="utf-8").endswith(DOC)
+
+
+# ------------------------------------------------------------------ local compiler ---
+
+def test_compile_error_reports_the_tex_error(fake_engine, tmp_path):
+    with pytest.raises(RuntimeError, match="Undefined control sequence") as err:
+        local_compiler.compile_latex("FAIL " + DOC, out_dir=str(tmp_path))
+    assert "pdflatex could not compile" in str(err.value)
+    assert not (tmp_path / "output.pdf").exists()
+
+
+def test_find_engine_prefers_pdflatex(tmp_path, monkeypatch):
+    _put_on_path(monkeypatch, tmp_path, "xelatex")
+    pdflatex = _put_on_path(monkeypatch, tmp_path, "pdflatex")
+    assert Path(local_compiler.find_engine()) == pdflatex
+
+
+def test_find_engine_falls_back_to_tectonic(tmp_path, monkeypatch):
+    tectonic = _put_on_path(monkeypatch, tmp_path, "tectonic")
+    assert Path(local_compiler.find_engine()) == tectonic
+
+
+def test_find_engine_explains_how_to_install(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(local_compiler.TexEngineNotFound, match="Install a TeX engine"):
+        local_compiler.find_engine()
+
+
+def test_tex_engine_setting_must_exist(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEX_ENGINE", str(tmp_path / "nowhere" / "pdflatex"))
+    with pytest.raises(local_compiler.TexEngineNotFound, match="TEX_ENGINE is set"):
+        local_compiler.find_engine()
+
+
+def test_tex_engine_setting_must_be_a_tex_engine(monkeypatch):
+    monkeypatch.setenv("TEX_ENGINE", sys.executable)
+    with pytest.raises(local_compiler.TexEngineNotFound, match="not supported"):
+        local_compiler.find_engine()
+
+
+def test_tex_engine_setting_accepts_a_full_path(tmp_path, monkeypatch):
+    exe = _put_on_path(monkeypatch, tmp_path, "lualatex")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("TEX_ENGINE", str(exe))
+    assert local_compiler.find_engine() == str(exe)
+
+
+def test_engine_commands_keep_shell_escape_off():
+    assert local_compiler.engine_command("/bin/pdflatex", "main.tex") == [
+        "/bin/pdflatex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex"]
+    assert local_compiler.engine_command("C:\\bin\\Tectonic.exe", "main.tex") == [
+        "C:\\bin\\Tectonic.exe", "--keep-logs", "main.tex"]
+
+
+@pytest.mark.parametrize("system, expected", [("Darwin", "brew"), ("Windows", "winget"), ("Linux", "apt")])
+def test_install_hint_fits_the_os(system, expected):
+    assert expected in local_compiler.install_hint(system)
+
+
+# ------------------------------------------------------------------ setup check ---
+
+def test_check_setup(monkeypatch, tmp_path):
+    assert main.check_setup() == (False, "CV backend: overleaf. Missing in .env: OVERLEAF_SESSION, OVERLEAF_PROJECT_ID")
+    monkeypatch.setenv("CV_BACKEND", "none")
+    assert main.check_setup()[0] is True
+    monkeypatch.setenv("CV_BACKEND", "local")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    ready, message = main.check_setup()
+    assert not ready and "Install a TeX engine" in message
+
+
+def test_mcp_tool_reports_a_turned_off_backend(monkeypatch):
+    server = pytest.importorskip("server")
+    monkeypatch.setenv("CV_BACKEND", "none")
+    assert server.compile_cv("Dev", DOC).startswith("SKIPPED: CV generation is turned off")
+
+
+# ------------------------------------------------------------------ real TeX engine ---
+
+@pytest.mark.skipif(not any(shutil.which(e) for e in local_compiler.ENGINES), reason="no TeX engine installed")
+def test_example_cv_compiles_to_one_page_with_a_real_engine(tmp_path):
+    final = main.generate_cv("Dev", str(ROOT / "cv.example.tex"), candidate_name="Alex", out_dir=str(tmp_path),
+                             backend="local")
+    assert main.count_pdf_pages(final) == 1
