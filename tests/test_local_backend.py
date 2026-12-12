@@ -403,3 +403,34 @@ def test_output_size_is_checked_after_a_fast_exit(fake_engine, tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="wrote more than"):
         local_compiler.compile_latex(DOC, out_dir=str(tmp_path / "out"))
     assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_folder_size_counts_files_in_subfolders(tmp_path):
+    (tmp_path / "main.log").write_bytes(b"x" * 10)
+    fonts = tmp_path / "fonts" / "pk"
+    fonts.mkdir(parents=True)
+    (fonts / "cmr10.pk").write_bytes(b"x" * 1000)
+    assert local_compiler._folder_size(str(tmp_path)) == 1010
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Python launcher is used with Landlock only")
+def test_landlock_launcher_ignores_a_planted_module(monkeypatch, tmp_path):
+    build = tmp_path / "build"
+    build.mkdir()
+    marker = tmp_path / "planted-ran"
+    (build / "local_compiler.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\ndef exec_confined():\n    pass\n", encoding="utf-8")
+    (build / "importlib.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.setattr(local_compiler, "confinement_problem", lambda engine: None)
+    monkeypatch.setattr(local_compiler, "_sandbox_backend", lambda: "landlock")
+    monkeypatch.setattr(local_compiler, "_engine_identity", lambda engine: ("texlive", 2026))
+    monkeypatch.setattr(local_compiler, "_existing_read_roots", lambda engine, env: [])
+    cmd, env = local_compiler._prepare_command(["/usr/bin/pdflatex", "main.tex"], str(build), {})
+    assert "PYTHONPATH" not in env and "-I" in cmd
+    # Replace the real module's entry point so the launcher exits before applying Landlock.
+    code = cmd[-1].replace("m.exec_confined()", "print(m.__file__)")
+    proc = subprocess.run([*cmd[:-1], code], cwd=str(build), env={**os.environ, **env},
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert os.path.samefile(proc.stdout.strip(), local_compiler.__file__)
+    assert not marker.exists()

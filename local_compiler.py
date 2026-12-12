@@ -162,10 +162,12 @@ def engine_env(build: str = None, engine: str = None) -> dict:
 # directory, not /tmp, and not /etc/passwd. The build folder is added separately and is the only
 # place the engine may write.
 _SYSTEM_READ_ROOTS = (
-    "/usr", "/lib", "/lib64", "/bin", "/opt", "/usr/local",
+    "/usr", "/lib", "/lib64", "/bin",
+    # Not all of /opt: other apps keep config and secrets there. Only the package managers' trees.
+    "/opt/homebrew", "/opt/local",
     "/etc/texmf", "/etc/fonts", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
     "/var/lib/texmf", "/var/cache/fontconfig",
-    "/System", "/Library", "/opt/homebrew",
+    "/System", "/Library",
     "/private/etc/fonts", "/private/etc/texmf",
     "/dev/null", "/dev/urandom", "/dev/zero",
 )
@@ -255,7 +257,7 @@ def _existing_read_roots(engine: str, env: dict) -> list:
     if kpse:
         try:
             proc = subprocess.run(
-                [kpse, "--var-value=TEXMFROOT", "--var-value=TEXMFDIST", "--var-value=TEXMFLOCAL",
+                [kpse, "--var-value=TEXMFHOME", "--var-value=TEXMFROOT", "--var-value=TEXMFDIST", "--var-value=TEXMFLOCAL",
                  "--var-value=TEXMFSYSVAR", "--var-value=TEXMFCNF"],
                 capture_output=True, timeout=20, env=env,
             )
@@ -409,11 +411,16 @@ def _prepare_command(cmd: list, build: str, env: dict):
     roots = _existing_read_roots(program, env)
     if backend == "landlock":
         wrapped = dict(env)
-        wrapped["PYTHONPATH"] = os.path.dirname(os.path.abspath(__file__))
         wrapped["CV_SANDBOX_BUILD"] = build
         wrapped["CV_SANDBOX_ROOTS"] = json.dumps(roots)
         wrapped["CV_SANDBOX_ARGV"] = json.dumps(cmd)
-        launcher = [sys.executable, "-c", "import local_compiler; local_compiler.exec_confined()"]
+        # -I keeps the build folder (the working directory) and PYTHON* variables off sys.path, so a
+        # document cannot plant a local_compiler.py there. This file is loaded by its absolute path.
+        loader = (
+            "import importlib.util as u; s = u.spec_from_file_location('local_compiler', {!r}); "
+            "m = u.module_from_spec(s); s.loader.exec_module(m); m.exec_confined()"
+        ).format(os.path.abspath(__file__))
+        launcher = [sys.executable, "-I", "-c", loader]
         return launcher, wrapped
     if backend == "sandbox-exec":
         return ["sandbox-exec", "-p", _seatbelt_profile(build, roots), *cmd], env
@@ -439,13 +446,15 @@ def _read_log(build: str) -> str:
 
 
 def _folder_size(folder: str) -> int:
+    """Total size of the files under folder, subfolders included (generated fonts go to build/fonts)."""
     total = 0
-    for entry in os.scandir(folder):
-        try:
-            # os.stat, not entry.stat: on Windows the directory listing's size lags for files still being written.
-            total += os.stat(entry.path, follow_symlinks=False).st_size
-        except OSError:
-            pass
+    for root, _dirs, files in os.walk(folder):  # os.walk does not follow directory symlinks
+        for name in files:
+            try:
+                # os.stat, not DirEntry.stat: on Windows the listing's size lags for files still being written.
+                total += os.stat(os.path.join(root, name), follow_symlinks=False).st_size
+            except OSError:
+                pass
     return total
 
 
