@@ -15,6 +15,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import time
 
 ENGINES = ("pdflatex", "xelatex")
 MAX_RUNS = 3  # pdflatex/xelatex rerun while the log asks for it, e.g. for \\ref labels
@@ -25,6 +26,8 @@ _KEEP_ENV_PREFIXES = ("TEXMF", "MIKTEX", "SOURCE_DATE_EPOCH")
 # Never inherited: TEXMFOUTPUT widens what paranoid mode allows, TEXINPUTS adds folders TeX searches.
 _DROP_ENV = ("TEXMFOUTPUT", "TEXINPUTS")
 DEFAULT_TIMEOUT = 180  # seconds; the first run of MiKTeX may download packages
+MAX_OUTPUT_BYTES = 50 * 1024 * 1024  # console output plus build folder; a one-page CV needs well under 1 MB
+_POLL_SECONDS = 0.2
 
 
 class TexEngineNotFound(RuntimeError):
@@ -134,6 +137,51 @@ def _read_log(build: str) -> str:
         return _tail(f)
 
 
+def _folder_size(folder: str) -> int:
+    total = 0
+    for entry in os.scandir(folder):
+        try:
+            total += entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            pass
+    return total
+
+
+def _kill_tree(proc) -> None:
+    """Stops the engine and anything it started (xelatex runs xdvipdfmx)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            os.killpg(proc.pid, 9)
+    except OSError:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    proc.wait()
+
+
+def _run_engine(cmd: list, build: str, env: dict, console, timeout: int) -> int:
+    """Runs the engine in its own process group, stopping the whole group on timeout or runaway output."""
+    kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(cmd, cwd=build, env=env, stdin=subprocess.DEVNULL, stdout=console,
+                            stderr=subprocess.STDOUT, **kwargs)
+    name = engine_name(cmd[0])
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            _kill_tree(proc)
+            raise RuntimeError(f"{name} did not finish within {timeout} seconds.")
+        if os.fstat(console.fileno()).st_size + _folder_size(build) > MAX_OUTPUT_BYTES:
+            _kill_tree(proc)
+            raise RuntimeError(f"{name} wrote more than {MAX_OUTPUT_BYTES // (1024 * 1024)} MB and was stopped.")
+        time.sleep(_POLL_SECONDS)
+    return proc.returncode
+
+
 def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout: int = DEFAULT_TIMEOUT) -> str:
     """Compiles a LaTeX document into a new, uniquely named PDF in out_dir. Returns its path.
 
@@ -149,28 +197,18 @@ def compile_latex(latex: str, out_dir: str = "out", engine: str = None, timeout:
         for _ in range(MAX_RUNS):
             # Console output goes to an unnamed temp file, not memory, and only its tail is read back.
             with tempfile.TemporaryFile() as console:
-                try:
-                    proc = subprocess.run(
-                        engine_command(engine, "main.tex"),
-                        cwd=build,
-                        env=engine_env(build, engine),
-                        stdin=subprocess.DEVNULL,
-                        stdout=console,
-                        stderr=subprocess.STDOUT,
-                        timeout=timeout,
-                    )
-                except subprocess.TimeoutExpired:
-                    raise RuntimeError(f"{engine_name(engine)} did not finish within {timeout} seconds.") from None
+                returncode = _run_engine(engine_command(engine, "main.tex"), build, engine_env(build, engine),
+                                         console, timeout)
                 output = _tail(console)
             log = _read_log(build)
-            if proc.returncode != 0 or "Rerun to get" not in log:
+            if returncode != 0 or "Rerun to get" not in log:
                 break
 
         pdf = os.path.join(build, "main.pdf")
-        if proc.returncode != 0 or not os.path.isfile(pdf):
+        if returncode != 0 or not os.path.isfile(pdf):
             detail = _errors_from_log(log) or _errors_from_log(output) or output.strip()[-1500:]
             raise RuntimeError(
-                f"{engine_name(engine)} could not compile the CV (exit code {proc.returncode}):\n{detail}"
+                f"{engine_name(engine)} could not compile the CV (exit code {returncode}):\n{detail}"
             )
 
         fd, final = tempfile.mkstemp(prefix="output-", suffix=".pdf", dir=out_dir)

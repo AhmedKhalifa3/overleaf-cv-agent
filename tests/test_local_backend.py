@@ -18,6 +18,14 @@ FAKE_ENGINE = r"""
 import sys
 from pathlib import Path
 tex = Path(sys.argv[-1]).read_text(encoding="utf-8")
+if "SPAM" in tex:
+    with open("main.log", "w") as f:
+        while True:
+            f.write("x" * 65536)
+if "HANG" in tex:
+    import subprocess, time
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    time.sleep(60)
 if "FAIL" in tex:
     Path("main.log").write_text("This is pdfTeX\n! Undefined control sequence.\nl.3 \\badmacro\n", encoding="utf-8")
     sys.exit(1)
@@ -266,3 +274,16 @@ def test_engine_folder_goes_first_on_path(monkeypatch, tmp_path):
     env = local_compiler.engine_env(str(tmp_path), engine)
     path_key = next(k for k in env if k.upper() == "PATH")
     assert env[path_key].split(os.pathsep)[0] == str(tmp_path / "texbin")
+
+
+def test_runaway_output_is_stopped(fake_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(local_compiler, "MAX_OUTPUT_BYTES", 1024 * 1024)
+    with pytest.raises(RuntimeError, match="wrote more than"):
+        local_compiler.compile_latex("SPAM " + DOC, out_dir=str(tmp_path / "out"))
+
+
+def test_timeout_stops_the_engine(fake_engine, tmp_path):
+    started = __import__("time").monotonic()
+    with pytest.raises(RuntimeError, match="did not finish within 1 seconds"):
+        local_compiler.compile_latex("HANG " + DOC, out_dir=str(tmp_path / "out"), timeout=1)
+    assert __import__("time").monotonic() - started < 15
